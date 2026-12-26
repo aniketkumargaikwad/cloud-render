@@ -155,10 +155,7 @@ def tagger(which):
     names = [cfg["id2label"][str(i)].lower() for i in range(527)]
     s = ort.InferenceSession(hf_hub_download("mispeech/ced-base", "model.onnx"))
     print([(i.name, i.shape) for i in s.get_inputs()], flush=True)
-    import torchaudio
-    mel = torchaudio.transforms.MelSpectrogram(SR, n_fft=512, win_length=512, hop_length=160, f_min=0, f_max=8000, n_mels=64, center=True)
-    todb = torchaudio.transforms.AmplitudeToDB(top_db=120)
-    return names, lambda y: s.run(None, {s.get_inputs()[0].name: todb(mel(torch.tensor(y)[None])).numpy()})[0][0]
+    return names, lambda y: s.run(None, {"waveform": y[None].astype(np.float32)})[0][0]
 
 
 def events(which):
@@ -196,7 +193,7 @@ def load_dataset_split(name):
     return get_dataset_split_names(name)[0]
 
 
-def mood():
+def mood(which):
     d = load_dataset("baobaoh/13-dimensions-music-emotions", split="train", streaming=True).cast_column("audio", Audio(decode=False)).shuffle(seed=5, buffer_size=400)
     rows = [r for _, r in zip(range(260), d)]
     ys = [wav(r["audio"]) for r in rows]
@@ -205,7 +202,7 @@ def mood():
     truth = {"happy": col("joyful", "euphoric", "amusing"), "sad": col("sad/", "bittersweet"), "calm": col("calm", "dreamy", "tender"),
              "energetic": col("energizing", "exciting"), "tense or scary": col("anxious", "scary", "eerie"), "angry": col("angry", "indignant"),
              "romantic": col("romantic"), "epic": col("triumphant", "proud", "awe")}
-    names, run = tagger("ast")
+    names, run = tagger(which)
     s = np.array([run(np.tile(y, 3)[: 10 * SR]) for y in ys])
     g = lambda n: s[:, names.index(n)]
     from scipy.stats import spearmanr
@@ -216,11 +213,12 @@ def mood():
                 top = v >= np.percentile(v, 75)
                 out.append(f"{k} AUC {roc_auc_score(top, guess[k]):.2f} rho {spearmanr(v, guess[k])[0]:.2f}")
         say(name, "; ".join(out))
-    score("AST mood tags", {"happy": g("happy music"), "sad": g("sad music"), "calm": g("tender music"), "energetic": g("exciting music"), "tense or scary": g("scary music"), "angry": g("angry music")})
+    score(which + " mood tags", {"happy": g("happy music"), "sad": g("sad music"), "calm": g("tender music"), "energetic": g("exciting music"), "tense or scary": g("scary music"), "angry": g("angry music")})
     y22 = [librosa.resample(y, orig_sr=SR, target_sr=22050) for y in ys]
     on = np.array([librosa.onset.onset_strength(y=y, sr=22050).mean() for y in y22])
     cent = np.array([librosa.feature.spectral_centroid(y=y, sr=22050).mean() for y in y22])
     score("just busy and bright", {"happy": on, "sad": -on, "calm": -on, "energetic": on, "tense or scary": -cent, "angry": cent})
+    return
     from transformers import ClapModel, ClapProcessor
     prompts = {"happy": "happy, joyful, cheerful music", "sad": "sad, melancholic music", "calm": "calm, relaxing, peaceful music", "energetic": "energetic, exciting, upbeat music",
                "tense or scary": "tense, scary, suspenseful music", "angry": "angry, aggressive music", "romantic": "romantic, loving music", "epic": "epic, triumphant, heroic music"}
@@ -314,6 +312,6 @@ def separate():
 if __name__ == "__main__":
     a = sys.argv[1:]
     t0 = time.time()
-    {"voice": lambda: voice(a[1]), "events": lambda: events(a[1]), "mood": mood, "separate": separate}[a[0]]()
+    {"voice": lambda: voice(a[1]), "events": lambda: events(a[1]), "mood": lambda: mood(a[1]), "separate": separate}[a[0]]()
     import transformers
     print("versions", torch.__version__, transformers.__version__, np.__version__, f"total {time.time() - t0:.0f} s")

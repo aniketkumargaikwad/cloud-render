@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ["events ast", "events ced", "separate"]
+        case: ["events ced", "mood ced"]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
