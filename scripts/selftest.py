@@ -1,12 +1,12 @@
 # /// script
-# requires-python = ">=3.11,<3.13"
+# requires-python = ">=3.12,<3.13"
 # dependencies = ["numpy==2.5.5", "opencv-python-headless==4.11.0.86", "pillow==13.0.0", "faster-whisper==1.2.1"]
 # ///
 """Check watch.py against small made-up videos where every answer is known.
 
 Runs on GitHub's machines: the "selftest" workflow starts it after every change, one machine per case.
 
-  selftest.py [onbeat] [offbeat] [uneven] [nosound] [nobeat]      (no name = all)
+  selftest.py [onbeat] [offbeat] [uneven] [nosound] [nobeat] [tone]      (no name = all)
 """
 import argparse
 import csv
@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
+import pitch
 import sheets
 import sound
 import watch
@@ -69,7 +70,7 @@ def make(path, n, cuts, y=None, times=None, late=0.0):
 
 
 def run(src, out, **k):
-    o = dict(video=str(src), out=str(out), frames=None, start=None, end=None, lang=None, model=None, no_words=True) | k
+    o = dict(video=str(src), out=str(out), frames=None, start=None, end=None, lang=None, model=None, no_words=True, no_feel=True) | k
     before = hashlib.sha256(src.read_bytes()).hexdigest()
     watch.analyze(argparse.Namespace(**o))
     check("the video itself is untouched", hashlib.sha256(src.read_bytes()).hexdigest() == before)
@@ -167,10 +168,31 @@ def nobeat(d):
     check("no sound change invented inside the silence", abs(edges[1] - 6) < .3, edges)
 
 
+def tone(d):
+    r, t = pitch.RATE, np.arange(2 * pitch.RATE) / pitch.RATE
+    voice = lambda f: sum(np.sin(2 * np.pi * np.cumsum(f * h) / r) / h ** 1.2 for h in range(1, 15)) * 0.1
+    for name, f in (("low, steady", np.full(len(t), 95.0)), ("rising", np.geomspace(110, 170, len(t))), ("falling", np.geomspace(260, 180, len(t))),
+                    ("high", 330 * 2 ** (np.sin(2 * np.pi * 1.5 * t) / 6))):
+        hz, _ = pitch.track(voice(f) + rng.normal(size=len(t)) * .002)
+        off = abs(1200 * np.log2(np.maximum(hz, 1) / f[::pitch.STEP][:len(hz)]))[5:-5]
+        check(f"pitch of a {name} voice", np.percentile(off, 95) < 20, f"{np.median(off):.1f} hundredths of a semitone off")
+        end = pitch.tone(hz, 0, 2)["end_tone"]
+        if name in ("rising", "falling", "low, steady"):
+            check(f"{name}: how it ends", {"rising": end > 2, "falling": end < -2}.get(name, abs(end) < .3), f"{end:+.1f} semitones")
+    hz, _ = pitch.track(rng.normal(size=len(t)) * .05)
+    check("noise is not a voice", (hz > 0).mean() < .05, f"{(hz > 0).mean():.0%}")
+    check("silence is not a voice", not pitch.track(np.zeros(len(t)))[0].any())
+    w = lambda *x: [dict(t=a, end=b, text=c) for a, b, c in x]
+    said = watch.sentences(w((0, .3, "Hello"), (.35, .8, "there,"), (.9, 1.6, "friend."), (1.8, 2.4, "How"), (2.4, 3, "are"), (4.2, 5.5, "you?")))
+    check("words become sentences at stops and pauses", [s["text"] for s in said] == ["Hello there, friend.", "How are", "you?"], [s["text"] for s in said])
+    said = watch.sentences(w((0, 1.2, "\u0928\u092e\u0938\u094d\u0924\u0947\u0964"), (1.3, 2.5, "\u0906\u092a")))
+    check("a Hindi full stop ends a sentence", len(said) == 2)
+
+
 if __name__ == "__main__":
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Stopped: this makes videos, so it runs on GitHub's machines, never on the laptop.")
-    for case in sys.argv[1:] or ["onbeat", "offbeat", "uneven", "nosound", "nobeat"]:
+    for case in sys.argv[1:] or ["onbeat", "offbeat", "uneven", "nosound", "nobeat", "tone"]:
         print(case)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             folder = Path(tmp) / "x"

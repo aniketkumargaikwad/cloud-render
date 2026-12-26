@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [onbeat, offbeat, uneven, nosound, nobeat]
+        case: [onbeat, offbeat, uneven, nosound, nobeat, tone]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -22,3 +22,14 @@ jobs:
           pipx install uv==0.11.19 > /dev/null
           wait $apt || { tail -20 apt.log; exit 1; }
       - run: uv run --script scripts/selftest.py ${{ matrix.case }}
+  ears:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install FFmpeg and uv
+        run: |
+          (sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-lohit-deva fonts-dejavu-core) > apt.log 2>&1 & apt=$!
+          pipx install uv==0.11.19 > /dev/null
+          wait $apt || { tail -20 apt.log; exit 1; }
+      - run: uv run --script scripts/eartest.py

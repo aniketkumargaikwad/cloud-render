@@ -25,7 +25,7 @@ import box
 REPO = os.environ.get("RENDER_REPO", "aniketkumargaikwad/cloud-render")
 HERE = Path(__file__).resolve().parent                           # resolve() follows the link in ~/.claude/skills
 ENV = HERE.parents[3] / ".env"                                   # the project that owns this skill
-SCRIPTS = ("box.py", "cloud.py", "runner.py", "selftest.py", "sheets.py", "sound.py", "watch.py")
+SCRIPTS = ("box.py", "cloud.py", "eartest.py", "feel.py", "feel.py.lock", "pitch.py", "runner.py", "selftest.py", "sheets.py", "sound.py", "watch.py")
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 
 
@@ -106,7 +106,7 @@ def analyze(o, extra):
         raise SystemExit("Refusing to write into the folder that holds the video. Pass another --out.")
     job, log, files = run_job(dict(kind="analyze", name=video.name, args=extra), {video.name: video}, out)
     (out / "cloud.json").write_text(json.dumps(dict(job=job, video=str(video))), encoding="utf-8")
-    first = [f"{l}" for l in log.splitlines() if l.startswith("Done in") or "Whisper" in l or "NO TRANSCRIPT" in l or "no speech" in l]
+    first = [f"{l}" for l in log.splitlines() if l.startswith("Done in") or "Whisper" in l or l.startswith(("NO ", "Voice, sounds")) or "no speech" in l]
     print("\n".join(first), "Read in this order:", *(f"  {out / n}" for n in ("SUMMARY.md", "overview.jpg")),
           *(f"  {f}" for f in files if f.suffix == ".jpg" and f.name != "overview.jpg"), sep="\n")
 

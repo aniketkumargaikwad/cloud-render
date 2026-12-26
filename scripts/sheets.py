@@ -3,12 +3,13 @@ import os
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, features
 
 from sound import PEAK_STEP, SR
 
 BG, PANEL, INK, DIM = (18, 18, 20), (32, 33, 37), (240, 240, 240), (150, 152, 158)
 WAVE, BEAT, HIT, CUT, TALK = (70, 190, 170), (255, 214, 64), (255, 132, 50), (255, 70, 80), (110, 160, 255)
+TONE = (255, 140, 225)
 
 
 def font(size):
@@ -18,6 +19,19 @@ def font(size):
         except OSError:
             pass
     return ImageFont.load_default(size)
+
+
+def words_font(text, size):
+    """Hindi and Marathi need their own letters and a shaping engine; without them, say where the words are."""
+    if not any(0x900 <= ord(c) < 0x980 for c in text):
+        return (None, "(words: see SUMMARY.md)") if any(ord(c) > 0x24F and not 0x2000 <= ord(c) < 0x2070 for c in text) else (font(size), text)
+    if features.check("raqm"):
+        for f in ("Lohit-Devanagari.ttf", "NotoSansDevanagari-Regular.ttf"):
+            try:
+                return ImageFont.truetype(f, size + 1), text
+            except OSError:
+                pass
+    return None, "(words: see SUMMARY.md)"
 
 
 def clock(t):
@@ -57,6 +71,16 @@ def lane(d, box, a, b, A):
     for s in A["words"]:
         if s["end"] > a and s["t"] < b:
             d.rectangle((max(x0, px(s["t"])), y1 - 3, min(x1, px(s["end"])), y1), fill=TALK)
+    tone, mid = A.get("pitch"), A.get("voice_hz")
+    if tone is not None and len(tone) and mid:                   # one octave up or down from this voice's middle
+        last = None
+        for i in range(w):
+            j = int((a + (i + 0.5) / w * (b - a) - off) / A["pitch_step"])
+            hz = tone[j] if 0 <= j < len(tone) else 0
+            spot = (x0 + i, (y0 + y1) / 2 - max(-1, min(1, np.log2(hz / mid))) * ((y1 - y0) / 2 - 4)) if hz > 0 else None
+            if spot and last and abs(spot[1] - last[1]) < 14:
+                d.line((*last, *spot), fill=TONE, width=2)
+            last = spot
     for k in A["beats"]:
         if a <= k["t"] < b and k["sure"]:
             x = px(k["t"])
@@ -92,7 +116,7 @@ def draw_sheets(A, picks, end, out, prefix, size=None):
         d.text((8, 6), f"{prefix} {p + 1}/{len(pages)}   {clock(T[page[0]])} to {clock(stop)}", font=f, fill=INK)
         x = 300
         for word, col in (("strip = sound from this picture until the next one", DIM), ("beat (thick = 1 of bar)", BEAT),
-                          ("hit", HIT), ("cut / transition", CUT), ("voice", TALK)):
+                          ("hit", HIT), ("cut / transition", CUT), ("voice", TALK), ("tone of voice", TONE)):
             d.text((x, 6), word, font=f, fill=col)
             x += d.textlength(word, font=f) + 22
         for k, i in enumerate(page):
@@ -113,15 +137,70 @@ def draw_sheets(A, picks, end, out, prefix, size=None):
                 d.text((rx, y + 2), word, font=small, fill=col)
             lane(d, (x, y + 20 + ih + 2, x + cw, y + 20 + ih + 48), a, b, A)
             said = " ".join(s["text"] for s in A["words"] if a <= s["t"] < b).strip()
-            if any(ord(c) > 0x24F and not 0x2000 <= ord(c) < 0x2070 for c in said):
-                said = "(words: see SUMMARY.md)"   # Pillow cannot shape Devanagari etc. here
+            wf, said = words_font(said, 12)
+            wf = wf or small
             gap = f"+{b - a:.2f}s"
             room = cw - d.textlength(gap, font=small) - 8
-            while said and d.textlength(said, font=small) > room:
+            while said and d.textlength(said, font=wf) > room:
                 said = said[:-2].rstrip(" .") + "." if len(said) > 3 else ""
-            d.text((x, y + 20 + ih + 50), said, font=small, fill=TALK)
+            d.text((x, y + 20 + ih + 50), said, font=wf, fill=TALK)
             d.text((x + cw - d.textlength(gap, font=small), y + 20 + ih + 50), gap, font=small, fill=DIM)
         path = os.path.join(out, f"{prefix}_{p + 1:03d}.jpg")
+        im.save(path, quality=88)
+        files.append((path, im.size))
+    return files
+
+
+def wrap(d, text, f, width, lines):
+    out, line = [], ""
+    for word in text.split():
+        if line and d.textlength(f"{line} {word}", font=f) > width:
+            out.append(line)
+            line = word
+        else:
+            line = f"{line} {word}".strip()
+    out.append(line)
+    if len(out) > lines:
+        out = out[:lines]
+        out[-1] = out[-1][:-3] + "..."
+    return out
+
+
+def draw_voices(A, rows, out):
+    """One large picture per sentence, so the face can be read together with the tone. rows: [(frame, sentence, lines)]"""
+    wide = A["aspect"] >= 1
+    cw = 500 if wide else 372
+    ih, strip = int(round(cw / A["aspect"])), 84
+    ch, cols = ih + 20 + strip + 88, max(1, 1544 // (cw + 8))
+    per = cols * max(1, 1560 // ch)
+    pics, files, f, small = grab(A["proxy"], [r[0] for r in rows]), [], font(15), font(13)
+    for p in range(0, len(rows), per):
+        page = rows[p:p + per]
+        im = Image.new("RGB", (cols * (cw + 8) + 8, -(-len(page) // cols) * ch + 26), BG)
+        d = ImageDraw.Draw(im)
+        x = 8
+        for word, col in (("one picture per sentence, at its strongest moment; the strip is the whole sentence", DIM), ("tone of voice (middle = this voice's usual)", TONE),
+                          ("loudness", WAVE), ("hit", HIT), ("beat", BEAT)):
+            d.text((x, 4), word, font=small, fill=col)
+            x += d.textlength(word, font=small) + 20
+        for k, (i, s, lines) in enumerate(page):
+            x, y = 8 + (k % cols) * (cw + 8), 26 + (k // cols) * ch
+            d.text((x, y + 1), f"{clock(s['t'])} to {clock(s['end'])}   picture {clock(A['times'][i])} f{i}", font=small, fill=INK)
+            if i in pics:
+                im.paste(Image.fromarray(cv2.resize(pics[i], (cw, ih), interpolation=cv2.INTER_AREA)), (x, y + 20))
+            y += 22 + ih
+            lane(d, (x, y, x + cw, y + strip), s["t"], s["end"], A)
+            px = x + (A["times"][i] - s["t"]) / max(s["end"] - s["t"], 1e-6) * cw
+            d.line((px, y, px, y + strip), fill=INK, width=1)
+            wf, text = words_font(s["text"], 14)
+            y += strip + 4
+            for line in wrap(d, text, wf or f, cw, 2):
+                d.text((x, y), line, font=wf or f, fill=TALK)
+                y += 19
+            for line in lines[:2]:
+                d.text((x, y), line, font=small, fill=TONE)
+                y += 17
+        path = os.path.join(out, f"voice_{p // per + 1:03d}.jpg")
         im.save(path, quality=88)
         files.append((path, im.size))
     return files
@@ -174,6 +253,6 @@ def draw_overview(A, end, path):
     for t in np.arange(np.ceil(start / step) * step, end, step):
         d.line((px(t), y, px(t), y + 6), fill=INK)
         d.text((px(t) + 3, y + 4), f"{int(t // 60)}:{int(t % 60):02d}", font=f, fill=INK)
-    d.text((8, 3), "whole video: red = cut, white = the sound changes, yellow = beat, orange = strong hit, blue = voice", font=f, fill=DIM)
+    d.text((8, 3), "whole video: red = cut, white = the sound changes, yellow = beat, orange = strong hit, blue = voice, pink = tone of voice", font=f, fill=DIM)
     im.save(path, quality=90)
     return im.size

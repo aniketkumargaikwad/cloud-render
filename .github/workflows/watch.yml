@@ -20,11 +20,12 @@ jobs:
           path: |
             ~/.cache/uv
             ~/.cache/huggingface
-          key: tools-${{ hashFiles('scripts/watch.py') }}
+            ~/.cache/torch
+          key: tools-${{ hashFiles('scripts/watch.py', 'scripts/feel.py.lock') }}
           restore-keys: tools-
       - name: Install FFmpeg and uv
         run: |
-          (sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg) > apt.log 2>&1 & apt=$!
+          (sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-lohit-deva fonts-dejavu-core) > apt.log 2>&1 & apt=$!
           pipx install uv==0.11.19 > /dev/null
           wait $apt || { tail -20 apt.log; exit 1; }
       - name: Do the job

@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11,<3.13"
+# requires-python = ">=3.12,<3.13"
 # dependencies = ["numpy==2.5.5", "opencv-python-headless==4.11.0.86", "pillow==13.0.0", "faster-whisper==1.2.1"]
 # ///
 """Turn a video into something Claude can read: pictures with the sound that belongs to them.
@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -26,7 +27,7 @@ import numpy as np
 
 import sheets
 import sound
-from sheets import BEAT, CUT, HIT, clock
+from sheets import BEAT, CUT, HIT, TONE, clock
 
 THUMB = 48
 sys.stdout.reconfigure(encoding="utf-8")
@@ -165,9 +166,9 @@ def chance(k, n, p):
 
 
 def save(folder, A):
-    np.savez_compressed(folder / "data.npz", times=A["times"], peaks=A["peaks"], change=A["change"])
-    keep = ("name", "source", "fps", "aspect", "offset", "end", "top", "beats", "hits", "words", "cuts", "how", "sections")
-    data = {k: A[k] for k in keep} | {"tags": {str(k): v for k, v in A["tags"].items()}}
+    np.savez_compressed(folder / "data.npz", times=A["times"], peaks=A["peaks"], change=A["change"], pitch=A["pitch"])
+    keep = ("voice_hz", "pitch_step", "name", "source", "fps", "aspect", "offset", "end", "top", "beats", "hits", "words", "cuts", "how", "sections")
+    data = {k: A[k] for k in keep} | {"feel": A["feel"]} | {"tags": {str(k): v for k, v in A["tags"].items()}}
     (folder / "analysis.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
@@ -196,8 +197,16 @@ def analyze(o):
 
     y = sound.load(src, start, dur) if info["audio"] else np.zeros(0, np.float32)
     said = [[], "no sound track" if not info["audio"] else "words skipped (--no-words)"]
-    job = threading.Thread(target=lambda: said.__setitem__(slice(None), sound.find_words(y, o.lang, o.model)))
-    if info["audio"] and not o.no_words:                         # words and pictures at the same time
+    ears = Ears(src, start, dur) if info["audio"] and not o.no_feel else None
+
+    def hear():                                                  # words, pictures and feelings all at the same time
+        if not o.no_words:
+            said[:] = sound.find_words(y, o.lang, o.model)
+        if ears:
+            ears.tell(sentences(said[0]))
+
+    job = threading.Thread(target=hear)
+    if info["audio"]:
         job.start()
     T, thumbs = read_video(src, info, out / "proxy.mp4", start, dur)
     frame = float(np.median(np.diff(T))) if len(T) > 1 else 1 / info["fps"]
@@ -212,6 +221,7 @@ def analyze(o):
     if job.ident:
         job.join()
     words, note = said
+    F, missing = ears.answer() if ears else (None, "")
 
     # every time below is on the video's own clock
     T = T + start
@@ -225,6 +235,9 @@ def analyze(o):
         w["t"] += start
         w["end"] += start
     hits = [(t + start, s) for t, s in S["hits"]]
+    for group in (F["said"], F["sounds"], F["mood"]) if F else ():
+        for e in group:
+            e |= {k: e[k] + start for k in ("t", "end", "at") if k in e}
     beats = [b for b in S["beats"] if b["sure"]]
     beat_t = np.array([b["t"] for b in beats])
     showing = lambda t: int(np.clip(np.searchsorted(T, t + 1e-4, "right") - 1, 0, len(T) - 1))   # frame on screen at t
@@ -239,7 +252,11 @@ def analyze(o):
             tags.setdefault(i, []).append(("flash" if what == "flash" else "part swap", CUT))
     for s in S["sections"][1:]:
         tags.setdefault(showing(s["start"]), []).append(("sound changes", sheets.INK))
-    A = dict(name=src.name, source=str(src), fps=fps, aspect=info["w"] / info["h"], offset=start, end=end, times=T,
+    for e in F["sounds"] if F else ():
+        tags.setdefault(showing(e["at"]), []).append((e["what"].split()[0] + ("" if e["score"] >= 0.25 else "?"), TONE))
+    sung = np.array(F["pitch"], float) if F else np.zeros(0)
+    A = dict(feel={k: F[k] for k in ("said", "sounds", "around", "mood")} if F else None, pitch=sung, pitch_step=F["step"] if F else 0.01, voice_hz=float(np.median(sung[sung > 0])) if (sung > 0).sum() > 50 else 0.0,
+             name=src.name, source=str(src), fps=fps, aspect=info["w"] / info["h"], offset=start, end=end, times=T,
              change=change, cuts=cuts, how=how, tags=tags, beats=S["beats"], hits=hits, words=words, sections=S["sections"],
              peaks=S["peaks"], top=float(np.percentile(S["peaks"], 99.9)) if len(S["peaks"]) else 1.0,
              band_db=sound.db(S["bands"]) if len(y) else np.zeros((4, 0)), proxy=out / "proxy.mp4")
@@ -251,17 +268,163 @@ def analyze(o):
     picks = choose(T, cuts, strong, beat_t, budget)
     files = sheets.draw_sheets(A, picks, end, out, "sheet")
     size = sheets.draw_overview(A, end, out / "overview.jpg")
+    faces = sheets.draw_voices(A, expressive(A, F, S, start), out) if F and F["said"] else []
     close = closeups(A, moments)
     near = [f for name, frames in close for f in sheets.draw_sheets(A, frames, after(T, frames[-1], 1, end), out, name)]
     save(out, A)
     write_csv(out / "frames.csv", A, S, start, beat_t, showing)
-    write_summary(out / "SUMMARY.md", A, S, info, note, picks, files, near, moments, beat_t, start)
-    tokens = sum(w * h for _, (w, h) in files + near) / 750 + size[0] * size[1] / 750
+    write_summary(out / "SUMMARY.md", A, S, info, note, picks, files, near + faces, moments, beat_t, start, F, missing)
+    tokens = sum(w * h for _, (w, h) in files + near + faces) / 750 + size[0] * size[1] / 750
     print(f"Done in {time.time() - t0:.0f} s: {len(T)} frames measured, {len(picks)} drawn on {len(files)} sheets "
-          f"(about {tokens / 1000:.0f}k tokens to view).\n{note}\nRead in this order:\n  {out / 'SUMMARY.md'}\n"
+          f"(about {tokens / 1000:.0f}k tokens to view).\n{note}\n{missing or 'Voice, sounds and music mood: ' + ('done' if F else 'skipped')}\nRead in this order:\n  {out / 'SUMMARY.md'}\n"
           f"  {out / 'overview.jpg'}")
-    for f, _ in files + near:
+    for f, _ in files + near + faces:
         print(f"  {f}")
+
+
+class Ears:
+    """feel.py in its own process: it needs other, bigger packages, and must never stop the rest from finishing."""
+
+    def __init__(self, src, start, dur):
+        self.dir = Path(tempfile.mkdtemp())
+        cut = (["-ss", str(start)] if start else []) + (["-t", str(dur)] if dur else [])
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(src), "-map", "0:a:0", "-vn", "-ac", "2", "-ar", "44100", "-af",
+                        "aresample=async=1:first_pts=0", "-c:a", "pcm_s16le", str(self.dir / "sound.wav")], check=True)
+        self.log = open(self.dir / "log.txt", "w", encoding="utf-8")
+        self.p = subprocess.Popen(["uv", "run", "--script", str(Path(__file__).with_name("feel.py")), str(self.dir / "sound.wav"),
+                                   str(self.dir / "sentences.json"), str(self.dir / "feel.json")], stdout=self.log, stderr=subprocess.STDOUT,
+                                  env=os.environ | {"HF_HOME": str(Path.home() / ".cache" / "feel")})     # 2.6 GB: quicker to fetch than to unpack from the job cache
+
+    def tell(self, said):
+        part = self.dir / "part.json"
+        part.write_text(json.dumps(said, ensure_ascii=False), encoding="utf-8")
+        part.rename(self.dir / "sentences.json")
+
+    def answer(self):
+        code = self.p.wait()
+        self.log.close()
+        log = (self.dir / "log.txt").read_text(encoding="utf-8", errors="replace")
+        print("\n".join(l for l in log.splitlines() if l.startswith("feel:")))
+        if code or not (self.dir / "feel.json").exists():
+            return None, "NO VOICE TONE, FEELINGS OR MUSIC MOOD, that part failed: " + (log.strip().splitlines() or ["no message"])[-1][:200]
+        return json.loads((self.dir / "feel.json").read_text(encoding="utf-8")), ""
+
+
+def sentences(words):
+    """Words to sentences: at a full stop, a pause, or after 7 seconds."""
+    out = []
+    for i, w in enumerate(words):
+        gap = w["t"] - words[i - 1]["end"] if i else 9
+        if not out or gap > 0.6 or out[-1]["text"].rstrip()[-1:] in ".?!\u0964\u2026" or w["end"] - out[-1]["t"] > 7:
+            if out and gap < 0.4 and out[-1]["end"] - out[-1]["t"] < 1:      # "No." alone is too short to judge
+                out[-1] |= dict(end=w["end"], text=out[-1]["text"] + " " + w["text"])
+                continue
+            out.append(dict(t=w["t"], end=w["end"], text=w["text"]))
+        else:
+            out[-1] |= dict(end=w["end"], text=out[-1]["text"] + " " + w["text"])
+    return [s for s in out if s["end"] - s["t"] > 0.15]
+
+
+def usual(said, key):
+    v = [s[key] for s in said if s.get(key) is not None]
+    return float(np.median(v)) if len(v) >= 3 else None
+
+
+def tone_words(s, said, A):
+    """The measured voice in plain words, against how this same voice usually sounds in this video."""
+    out = []
+    if s.get("hz") and A["voice_hz"]:
+        up = 12 * np.log2(s["hz"] / A["voice_hz"])
+        out.append(f"{'higher' if up > 1.5 else 'lower' if up < -1.5 else 'usual'} pitch ({up:+.1f})")
+        out.append(f"ends {'going up' if s['end_move'] > 1.5 else 'going down' if s['end_move'] < -1.5 else 'level'} ({s['end_move']:+.1f})")
+        out.append("lively" if s["range"] > 8 else "flat" if s["range"] < 3 else "some movement")
+    speed, loud = usual(said, "speed"), usual(said, "loud")
+    if s.get("speed") and speed:
+        out.append("fast" if s["speed"] > 1.25 * speed else "slow" if s["speed"] < 0.75 * speed else "usual speed")
+    if loud is not None and s.get("loud") is not None and abs(s["loud"] - loud) > 3:
+        out.append(f"{'louder' if s['loud'] > loud else 'softer'} ({s['loud'] - loud:+.0f} dB)")
+    return ", ".join(out) or "too short or too quiet to measure"
+
+
+def feeling_words(s, said):
+    if "feeling" not in s:
+        return "not judged"
+    order = sorted(s["feeling"].items(), key=lambda kv: -kv[1])
+    e, p = usual(said, "energy"), usual(said, "pleasant")
+    word = f"{order[0][0]} {order[0][1]:.0%}" if order[0][1] >= 0.55 else f"unclear ({order[0][0]} {order[0][1]:.0%}, {order[1][0]} {order[1][1]:.0%})"
+    if e is not None:
+        word += ", " + ("more excited than usual" if s["energy"] - e > 0.06 else "calmer than usual" if s["energy"] - e < -0.06 else "usual energy")
+        word += ", warmer" if s["pleasant"] - p > 0.06 else ", darker" if s["pleasant"] - p < -0.06 else ""
+    return word
+
+
+def expressive(A, F, S, start, most=24):
+    """The sentences to look at closely, each with its picture at the loudest moment."""
+    said, T = F["said"], A["times"]
+    for s in said:
+        s["end_move"] = s.pop("end_tone", 0.0)
+    e, h = usual(said, "energy"), A["voice_hz"]
+    if len(said) > most:                                         # keep the ones that differ most from the usual
+        odd = lambda s: abs(s.get("energy", e or 0) - (e or 0)) * 10 + (abs(12 * np.log2(s["hz"] / h)) / 3 if s.get("hz") and h else 0) + abs(s["end_move"]) / 4
+        said_few = sorted(sorted(said, key=odd, reverse=True)[:most], key=lambda s: s["t"])
+    else:
+        said_few = said
+    rows = []
+    for s in said_few:
+        i, j = (int((s[k] - start) * sound.FPS) for k in ("t", "end"))
+        part = np.convolve(S["bands"][0][i:max(j, i + 1)], np.ones(12), "same")
+        at = s["t"] + int(np.argmax(part)) / sound.FPS
+        rows.append((int(np.clip(np.searchsorted(T, at, "right") - 1, 0, len(T) - 1)), s, [tone_words(s, said, A), feeling_words(s, said)]))
+    return rows
+
+
+def write_feel(A, F):
+    """The voice, sounds and mood part of SUMMARY.md."""
+    said, h = F["said"], A["voice_hz"]
+    L = ["## How the voice sounds", ""]
+    if not said:
+        L += ["Nobody speaks.", ""]
+    else:
+        ranges = [s["range"] for s in said if "range" in s]
+        if h and ranges:
+            r = float(np.median(ranges))
+            L += [f"Usual pitch {h:.0f} Hz. Within a sentence it moves over {r:.1f} semitones: {'flat, deadpan' if r < 3 else 'lively' if r > 8 else 'normal movement'}. "
+                  "Everything below compares a sentence with this voice's own usual.", ""]
+        L += ["`Tone` is measured (numbers are semitones, 12 = one octave). `Feeling` is a model's guess from the voice alone: right about 2 times in 3, "
+              "and it only knows angry, happy, sad and calm. Check it against the face and the words.", "",
+              "| From | To | Said | Pause before | Tone | Feeling (guess) |", "|---|---|---|---|---|---|"]
+        for k, s in enumerate(said[:200]):
+            wait = s["t"] - (said[k - 1]["end"] if k else A["times"][0])
+            L += [f"| {clock(s['t'])} | {clock(s['end'])} | {(s['text'] or '(no words)').replace('|', '/')} | {f'{wait:.1f} s' if wait > 0.5 else ''} | "
+                  f"{tone_words(s, said, A)} | {feeling_words(s, said)} |"]
+        L += [""]
+    L += ["## Laughter, sighs and other sounds", ""]
+    if F["sounds"]:
+        L += ["| Around | Sound | How sure |", "|---|---|---|"]
+        L += [f"| {clock(e['at'])} | {e['what']} | {'clear' if e['score'] >= 0.25 else 'maybe'} ({e['score']:.2f})"
+              f"{'' if e['tested'] else ', this kind was never tested'} |" for e in F["sounds"][:60]]
+    else:
+        L += ["None found (laughter, crying, sighs, gasps, screams, shouting, whispering, singing, coughs, applause, cheering)."]
+    if F["around"]:
+        L += ["", "Also heard: " + "; ".join(f"{a['what']} ({', '.join(f'{int(t // 60)}:{int(t % 60):02d}' for t in a['times'][:4])}{', ...' if len(a['times']) > 4 else ''})"
+                                            for a in F["around"]) + "."]
+    L += ["", "## Mood of the music", ""]
+    if not any(m["music"] for m in F["mood"]):
+        return L + ["No music found.", ""]
+    L += ["Compared with 260 pieces that people rated. An estimate: the first mood named is people's own first choice about half the time.", "", "| From | To | Mood |", "|---|---|---|"]
+    rows = []
+    for m in F["mood"]:
+        if not m["music"]:
+            word = "no music"
+        else:
+            top = sorted(m["mood"].items(), key=lambda kv: -kv[1])
+            strong = [k for k, v in top if v > 1][:2]
+            word = ("clearly " + " and ".join(strong)) if strong else f"a little {top[0][0]}" if top[0][1] > 0.4 else "neutral, no clear mood"
+        if rows and rows[-1][2] == word:
+            rows[-1][1] = m["end"]
+        else:
+            rows.append([m["t"], m["end"], word])
+    return L + [f"| {clock(a)} | {clock(b)} | {w} |" for a, b, w in rows] + [""]
 
 
 def after(T, i, step, end):
@@ -328,7 +491,7 @@ def write_csv(path, A, S, start, beat_t, showing):
                         "" if off is None else f"{off:.0f}", sec or "", word])
 
 
-def write_summary(path, A, S, info, note, picks, files, near, moments, beat_t, start):
+def write_summary(path, A, S, info, note, picks, files, near, moments, beat_t, start, F=None, missing=""):
     T, cuts, bands = A["times"], A["cuts"], S["bands"]
     frame = 1 / A["fps"]
     has_sound = len(A["peaks"]) > 0 and sound.db(bands[0]).max() > -60
@@ -337,7 +500,7 @@ def write_summary(path, A, S, info, note, picks, files, near, moments, beat_t, s
          f"{clock(T[0])} to {clock(A['end'])} · {info['w']}x{info['h']} · {A['fps']:.2f} fps"
          + (" (uneven frame times)" if len(gaps) and gaps.max() > 1.5 * gaps.min() else "")
          + f" · {len(T)} frames · {len(cuts) + 1} shots" + (" · HDR source, pictures tone-mapped" if info["hdr"] else ""), "",
-         "All numbers below are measured. Nobody has listened to or named the music.", ""]
+         "Nobody has listened to this. Numbers are measured; feelings and moods are estimates by models.", ""]
 
     L += ["## Sound", ""]
     if not has_sound:
@@ -365,6 +528,10 @@ def write_summary(path, A, S, info, note, picks, files, near, moments, beat_t, s
               for k, s in enumerate(A["sections"])]
         L += [""]
 
+    if F:
+        L += write_feel(A, F)
+    elif missing:
+        L += ["## Voice, sounds and mood", "", missing, ""]
     L += ["## Does the picture follow the beat?", ""]
     tol = max(0.05, frame)
     if not cuts:
@@ -419,8 +586,8 @@ def write_summary(path, A, S, info, note, picks, files, near, moments, beat_t, s
           f"- `sheet_001.jpg` to `sheet_{len(files):03d}.jpg`: {len(picks)} of {len(T)} frames, never more than {widest:.2f} s apart. "
           "Both sides of cuts first, then strong sounds and sudden pictures, then evenly, on the beat where there is one.",
           "- `frames.csv`: every frame with its loudness, bass, mids, highs, beat, hit and word.",
-          "- " + ", ".join(f"`{Path(f).name}`" for f, _ in near) + ": the opening second (every 2nd frame) and the "
-          "biggest transitions and sudden moments, every single frame.",
+          "- " + ", ".join(f"`{Path(f).name}`" for f, _ in near) + ": `closeup` is the opening second (every 2nd frame) and "
+          "the biggest transitions, every single frame. `voice` is one large picture per sentence with its tone.",
           "- For every single frame of any other moment, use `cloud.py look` on this folder."]
     path.write_text("\n".join(L) + "\n", encoding="utf-8")
 
@@ -459,6 +626,7 @@ def main():
     a.add_argument("--end", type=float, help="seconds")
     a.add_argument("--lang", help="language of the voice, e.g. hi, en, mr (default: detect)")
     a.add_argument("--model", help="Whisper size (default: large-v3-turbo; small is quicker)")
+    a.add_argument("--no-feel", action="store_true", help="skip tone, feelings, laughter-type sounds and music mood (faster)")
     a.add_argument("--no-words", action="store_true", help="skip the transcript (faster)")
     a.set_defaults(run=analyze)
     l = sub.add_parser("look", help="draw every single frame of a moment")
