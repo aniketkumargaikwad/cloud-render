@@ -41,15 +41,15 @@ WAVLM = ("microsoft/wavlm-large", "c1423ed94bb01d80a3f5ce5bc39f6026a0f4828c")
 CED = ("mispeech/ced-base", "db3e14a8db4c21b56b165261c39649741a900e7f")
 FEELINGS = {"angry": "angry", "happy": "happy", "sad": "sad", "neutral": "calm"}      # the four that were tested
 
-# AudioSet names to listen for. "voice" ones are searched in the split-off voice too, where music cannot hide them.
+# Names as this model spells them. "voice" ones are searched in the split-off voice too, where music cannot hide them.
 SOUNDS = {
-    "laughter": ("voice", ["laughter", "baby laughter", "giggle", "snicker", "belly laugh", "chuckle, chortle"]),
-    "crying": ("voice", ["crying, sobbing", "baby cry, infant cry", "whimper", "wail, moan"]),
+    "laughter": ("voice", ["laughter", "baby laughter", "giggle", "snicker", "belly laugh", "chuckle"]),
+    "crying": ("voice", ["crying", "baby cry", "whimper", "wail"]),
     "sigh": ("voice", ["sigh"]), "cough": ("voice", ["cough"]), "sneeze": ("voice", ["sneeze"]),
     "throat clearing": ("voice", ["throat clearing"]),
     "applause or clapping": ("all", ["applause", "clapping"]),
     "gasp": ("voice", ["gasp"]), "scream": ("voice", ["screaming"]), "shouting": ("voice", ["shout", "yell", "children shouting"]),
-    "whispering": ("voice", ["whispering"]), "singing": ("voice", ["singing"]), "cheering": ("all", ["cheering"]),
+    "whispering": ("voice", ["whispering"]), "singing": ("voice", ["singing", "male singing", "female singing", "child singing"]), "cheering": ("all", ["cheering"]),
 }
 TESTED = ("laughter", "crying", "sigh", "cough", "sneeze", "throat clearing", "applause or clapping")
 HEARD, CLEARLY = 0.05, 0.25

@@ -98,6 +98,8 @@ def main():
         faces = len(list(out.glob("voice_*.jpg")))
     F = A["feel"]
     check("the listening part ran", bool(F), "yes" if F else "no")
+    if not F:
+        return
     names = {"anger": "angry", "happiness": "happy", "sadness": "sad", "neutral": "calm"}
     pairs = []
     for e, a, b in truth[: len(order)]:
