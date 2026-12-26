@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ["voice odyssey", "voice hubert", "voice whisper", "events ast", "events ced", "mood", "separate"]
+        case: ["events ast", "events ced", "separate"]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11,<3.13"
-# dependencies = ["torch", "torchaudio", "transformers", "datasets", "soundfile", "librosa", "scikit-learn", "scipy", "numpy", "demucs", "safetensors"]
+# dependencies = ["torch", "torchaudio", "transformers", "datasets", "soundfile", "librosa", "scikit-learn", "scipy", "numpy", "demucs", "safetensors", "onnxruntime"]
 # [tool.uv.sources]
 # torch = { index = "cpu" }
 # torchaudio = { index = "cpu" }
@@ -166,8 +166,14 @@ def events(which):
     group = {e: [i for i, n in enumerate(names) if any(k in n for k in ks) and "synth" not in n] for e, ks in EVENTS.items()}
     print({e: [names[i] for i in ix] for e, ix in group.items()}, flush=True)
     vs = pick("mteb/vocalsound", "test", "answer", ["laughter", "sigh", "cough", "sneeze", "throat clearing", "sniff"], 25)
-    esc = pick("livekit/esc50", load_dataset_split("livekit/esc50"), "category", ["crying_baby", "clapping", "laughing"], 25)
-    vs["crying"], vs["clapping"] = esc["crying_baby"], esc["clapping"]
+    import csv, urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+    base = "https://raw.githubusercontent.com/karolpiczak/ESC-50/master/"
+    fetch = lambda p: urllib.request.urlopen(base + p, timeout=60).read()
+    meta = list(csv.DictReader(io.StringIO(fetch("meta/esc50.csv").decode())))
+    with ThreadPoolExecutor(8) as pool:
+        for e, c in (("crying", "crying_baby"), ("clapping", "clapping")):
+            vs[e] = [wav({"bytes": b}) for b in pool.map(fetch, ["audio/" + r["filename"] for r in meta if r["category"] == c][:25])]
     talk = [y for v in pick("amu-cai/CAMEO", "crema_d", "emotion", ["anger", "happiness", "sadness", "neutral"], 25).values() for y in v]
     music = beds(60)
     cut = lambda y, s: y[: int(s * SR)]
@@ -248,6 +254,7 @@ def separate():
     ys, bed = [y for v in got.values() for y in v], beds(32)
     t = np.arange(3 * SR) / SR                                    # made-up voices with a known melody
     err = []
+    T0 = time.time()
     for f0, f1 in ((110, 160), (220, 150), (180, 320), (130, 90), (300, 240)):
         f = np.geomspace(f0, f1, len(t))
         y = sum(np.sin(2 * np.pi * np.cumsum(f * h) / SR) / h ** 1.2 for h in range(1, 15)) * 0.1
@@ -272,22 +279,36 @@ def separate():
     def truth(y):
         p, v, _ = librosa.pyin(y, fmin=70, fmax=500, sr=SR, hop_length=160)
         return np.where(v, p, 0)
-    T = [truth(y) for y in ys[:20]]
-    def judge(name, make):
-        ok, seen, false = [], [], []
-        for y, b, tr in zip(ys, bed, T):
-            p, _ = pitch.track(make(y, b))
-            n = min(len(p), len(tr))
-            p, r = p[:n], tr[:n]
-            both = (p > 0) & (r > 0)
-            ok += list(abs(1200 * np.log2(p[both] / r[both])) < 50)
-            seen.append(both.sum() / max((r > 0).sum(), 1))
-            false.append(((p > 0) & (r == 0)).sum() / max((r == 0).sum(), 1))
-        say(f"pitch, {name}: right within half a semitone {np.mean(ok):.0%}, covers {np.mean(seen):.0%} of the voiced time, false voice {np.mean(false):.0%}")
-    judge("clean voice", lambda y, b: y)
-    for db in (12, 6, 0):
-        judge(f"music {db} dB under", lambda y, b: mix(y, b, db))
-        judge(f"music {db} dB under, separated first", lambda y, b: voice_only(mix(y, b, db)))
+    ys, bed = ys[:24], bed[:24]
+    T = [truth(y) for y in ys]
+    conds = {"clean": ys}
+    for db in (6, 0):
+        conds[f"music {db} dB under"] = [mix(y, b, db) for y, b in zip(ys, bed)]
+        conds[f"music {db} dB under, separated"] = [voice_only(z) for z in conds[f"music {db} dB under"]]
+    def shape(p):                                                 # how a sentence ends, in semitones against its own middle
+        v = p[p > 0]
+        if len(v) < 25:
+            return None
+        s = 12 * np.log2(v)
+        return np.median(s), np.median(s[-12:]) - np.median(s), np.percentile(s, 90) - np.percentile(s, 10)
+    for novoice, floor in ((0.45, 40), (0.6, 40), (0.6, 30), (0.75, 30)):
+        for name, zs in conds.items():
+            ok, seen, false, mid, end = [], [], [], [], []
+            for z, r in zip(zs, T):
+                p, _ = pitch.track(z, novoice, floor)
+                n = min(len(p), len(r))
+                p, r = p[:n], r[:n]
+                both = (p > 0) & (r > 0)
+                ok += list(abs(1200 * np.log2(p[both] / r[both])) < 50)
+                seen.append(both.sum() / max((r > 0).sum(), 1))
+                false.append(((p > 0) & (r == 0)).sum() / max((r == 0).sum(), 1))
+                a, b = shape(p), shape(r)
+                if a and b:
+                    mid.append(abs(a[0] - b[0]) < 1)
+                    if abs(b[1]) > 1.5:
+                        end.append(np.sign(a[1]) == np.sign(b[1]))
+            say(f"novoice {novoice} floor {floor} | {name}: frame right {np.mean(ok):.0%} covers {np.mean(seen):.0%} false {np.mean(false):.0%} | "
+                f"sentence: middle pitch right {np.mean(mid):.0%} of {len(mid)}, end up/down right {np.mean(end):.0%} of {len(end)}")
 
 
 if __name__ == "__main__":

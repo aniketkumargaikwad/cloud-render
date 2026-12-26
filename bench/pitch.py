@@ -4,7 +4,7 @@ import numpy as np
 RATE, STEP, WINDOW, LOW, HIGH = 16000, 160, 1024, 70, 500
 
 
-def track(y):
+def track(y, novoice=0.45, floor=40):
     """y at 16 kHz -> pitch in Hz every 10 ms (0 = no voice there), and how clear it is (0 to 1)."""
     n = max(1, len(y) // STEP)
     pad = np.pad(y.astype(np.float64), (WINDOW // 2, WINDOW))
@@ -32,10 +32,10 @@ def track(y):
             hz[t, :len(at)] = RATE / (at + lo - 1 + shift)
             clear[t, :len(at)] = np.minimum(b, 1)
     loud = 10 * np.log10(tot[:, 0] / WINDOW + 1e-12)
-    quiet = loud < max(loud.max() - 40, -65)
+    quiet = loud < max(loud.max() - floor, -65)
     # path: prefer clear and high candidates (a low one is often an octave error), small jumps, and allow "no voice"
     cost = np.where(hz > 0, 1 - clear + 0.03 * np.log2(HIGH / np.maximum(hz, 1)), 9.0)
-    cost = np.concatenate([cost, np.full((n, 1), 0.45)], 1)      # last column: no voice
+    cost = np.concatenate([cost, np.full((n, 1), novoice)], 1)      # last column: no voice
     cost[quiet, :-1] = 9
     oct_ = np.log2(np.maximum(hz, 1))
     best, back = cost[0].copy(), np.zeros((n, k + 1), int)
