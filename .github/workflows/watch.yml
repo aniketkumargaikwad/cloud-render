@@ -1,0 +1,35 @@
+name: watch
+run-name: watch ${{ inputs.job }}
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Number of the locked job in the "jobs" release
+        required: true
+        type: string
+permissions:
+  contents: write            # to fetch, send and delete the locked parcels
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/uv
+            ~/.cache/huggingface
+          key: tools-${{ hashFiles('scripts/watch.py') }}
+          restore-keys: tools-
+      - name: Install FFmpeg and uv
+        run: |
+          (sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg) > apt.log 2>&1 & apt=$!
+          pipx install uv==0.11.19 > /dev/null
+          wait $apt || { tail -20 apt.log; exit 1; }
+      - name: Do the job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ inputs.job }}
+          RENDER_KEY: ${{ secrets.RENDER_KEY }}
+        run: python3 scripts/runner.py
