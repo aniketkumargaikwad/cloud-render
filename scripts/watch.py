@@ -335,12 +335,13 @@ def tone_words(s, said, A):
     out = []
     if s.get("hz") and A["voice_hz"]:
         up = 12 * np.log2(s["hz"] / A["voice_hz"])
-        out.append(f"{'higher' if up > 1.5 else 'lower' if up < -1.5 else 'usual'} pitch ({up:+.1f})")
+        if abs(up) > 1.5:
+            out.append(f"{'higher' if up > 0 else 'lower'} than usual ({up:+.1f})")
         out.append(f"ends {'going up' if s['end_move'] > 1.5 else 'going down' if s['end_move'] < -1.5 else 'level'} ({s['end_move']:+.1f})")
-        out.append("lively" if s["range"] > 8 else "flat" if s["range"] < 3 else "some movement")
+        out += ["lively"] if s["range"] > 8 else ["flat"] if s["range"] < 3 else []
     speed, loud = usual(said, "speed"), usual(said, "loud")
     if s.get("speed") and speed:
-        out.append("fast" if s["speed"] > 1.25 * speed else "slow" if s["speed"] < 0.75 * speed else "usual speed")
+        out += ["fast"] if s["speed"] > 1.25 * speed else ["slow"] if s["speed"] < 0.75 * speed else []
     if loud is not None and s.get("loud") is not None and abs(s["loud"] - loud) > 3:
         out.append(f"{'louder' if s['loud'] > loud else 'softer'} ({s['loud'] - loud:+.0f} dB)")
     return ", ".join(out) or "too short or too quiet to measure"
@@ -353,8 +354,8 @@ def feeling_words(s, said):
     e, p = usual(said, "energy"), usual(said, "pleasant")
     word = f"{order[0][0]} {order[0][1]:.0%}" if order[0][1] >= 0.55 else f"unclear ({order[0][0]} {order[0][1]:.0%}, {order[1][0]} {order[1][1]:.0%})"
     if e is not None:
-        word += ", " + ("more excited than usual" if s["energy"] - e > 0.06 else "calmer than usual" if s["energy"] - e < -0.06 else "usual energy")
-        word += ", warmer" if s["pleasant"] - p > 0.06 else ", darker" if s["pleasant"] - p < -0.06 else ""
+        word += ", more excited than usual" if s["energy"] - e > 0.06 else ", less excited than usual" if s["energy"] - e < -0.06 else ""
+        word += ", more positive" if s["pleasant"] - p > 0.06 else ", more negative" if s["pleasant"] - p < -0.06 else ""
     return word
 
 
@@ -389,9 +390,14 @@ def write_feel(A, F):
         if h and ranges:
             r = float(np.median(ranges))
             L += [f"Usual pitch {h:.0f} Hz. Within a sentence it moves over {r:.1f} semitones: {'flat, deadpan' if r < 3 else 'lively' if r > 8 else 'normal movement'}. "
-                  "Everything below compares a sentence with this voice's own usual.", ""]
-        L += ["`Tone` is measured (numbers are semitones, 12 = one octave). `Feeling` is a model's guess from the voice alone: right about 2 times in 3, "
-              "and it only knows angry, happy, sad and calm. Check it against the face and the words.", "",
+                  "Below, only what differs from this voice's own usual is named.", ""]
+            mids = [12 * np.log2(s["hz"] / h) for s in said if s.get("hz")]
+            if len(mids) > 3 and np.percentile(mids, 90) - np.percentile(mids, 10) > 8:
+                L += ["**Probably more than one speaker:** the pitch differs a lot between sentences. Then higher, lower and calmer say who speaks, "
+                      "not how they feel.", ""]
+        L += ["`Tone` is measured (numbers are semitones, 12 = one octave). `Feeling` is a model's guess from the voice alone: in tests it was "
+              "right 5 to 7 times in 10 (luck: 2 to 3), in English and Bengali. Hindi could not be tested. It only knows angry, happy, sad and calm. "
+              "Check it against the face and the words.", "",
               "| From | To | Said | Pause before | Tone | Feeling (guess) |", "|---|---|---|---|---|---|"]
         for k, s in enumerate(said[:200]):
             wait = s["t"] - (said[k - 1]["end"] if k else A["times"][0])
@@ -405,6 +411,7 @@ def write_feel(A, F):
               f"{'' if e['tested'] else ', this kind was never tested'} |" for e in F["sounds"][:60]]
     else:
         L += ["None found (laughter, crying, sighs, gasps, screams, shouting, whispering, singing, coughs, applause, cheering)."]
+    F["around"] = [a for a in F["around"] if len(a["times"]) > 1 and a["score"] > 0.4 or a["score"] > 0.7]
     if F["around"]:
         L += ["", "Also heard: " + "; ".join(f"{a['what']} ({', '.join(f'{int(t // 60)}:{int(t % 60):02d}' for t in a['times'][:4])}{', ...' if len(a['times']) > 4 else ''})"
                                             for a in F["around"]) + "."]
@@ -420,6 +427,7 @@ def write_feel(A, F):
             top = sorted(m["mood"].items(), key=lambda kv: -kv[1])
             strong = [k for k, v in top if v > 1][:2]
             word = ("clearly " + " and ".join(strong)) if strong else f"a little {top[0][0]}" if top[0][1] > 0.4 else "neutral, no clear mood"
+        word += ", faint (over 20 dB under everything else)" if m["music"] and m["under"] > 20 else ""
         if rows and rows[-1][2] == word:
             rows[-1][1] = m["end"]
         else:

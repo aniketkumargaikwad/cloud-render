@@ -209,14 +209,14 @@ def music_mood(tag, rest, mix):
     music = tag.at("music")[0]
     for a in range(0, max(1, len(rest) - 2 * SR), 5 * SR):
         y, m = rest[a:a + size], mix[a:a + size]
-        there = level(y) > -50 and level(y) > level(m) - 35
+        there = level(y) > -50 and level(y) > level(m) - 30
         s = tag(np.pad(y, (0, size - len(y)))) if there else None
         if not there or s[music] < 0.25:
             out.append(dict(t=a / SR, end=min((a + 5 * SR), len(rest)) / SR, music=False))
             continue
         z = {k: float((np.log(np.clip(s[i], 1e-6, 1 - 1e-6) / (1 - np.clip(s[i], 1e-6, 1 - 1e-6))) - MOODS[k][1]) / MOODS[k][2]) for k, i in ix.items()}
         out.append(dict(t=a / SR, end=min((a + 5 * SR), len(rest)) / SR, music=True, sure=round(float(s[music]), 2),
-                        level=round(level(y), 1), mood={k: round(v, 2) for k, v in z.items()}))
+                        under=round(level(m) - level(y), 1), mood={k: round(v, 2) for k, v in z.items()}))
     return out
 
 

@@ -171,7 +171,7 @@ def draw_voices(A, rows, out):
     wide = A["aspect"] >= 1
     cw = 500 if wide else 372
     ih, strip = int(round(cw / A["aspect"])), 84
-    ch, cols = ih + 20 + strip + 88, max(1, 1544 // (cw + 8))
+    ch, cols = ih + 20 + strip + 118, max(1, 1544 // (cw + 8))
     per = cols * max(1, 1560 // ch)
     pics, files, f, small = grab(A["proxy"], [r[0] for r in rows]), [], font(15), font(13)
     for p in range(0, len(rows), per):
@@ -197,7 +197,7 @@ def draw_voices(A, rows, out):
             for line in wrap(d, text, wf or f, cw, 2):
                 d.text((x, y), line, font=wf or f, fill=TALK)
                 y += 19
-            for line in lines[:2]:
+            for line in [part for l in lines for part in wrap(d, l, small, cw - 6, 2)]:
                 d.text((x, y), line, font=small, fill=TONE)
                 y += 17
         path = os.path.join(out, f"voice_{p // per + 1:03d}.jpg")
