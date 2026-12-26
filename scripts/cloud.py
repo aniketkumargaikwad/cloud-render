@@ -29,11 +29,21 @@ SCRIPTS = ("box.py", "cloud.py", "eartest.py", "feel.py", "feel.py.lock", "pitch
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 
 
-def gh(*a, check=True, **k):
-    r = subprocess.run(["gh", *a], capture_output=True, text=True, encoding="utf-8", **k)
-    if check and r.returncode:
-        raise SystemExit(f"GitHub said no ({' '.join(a[:3])}): {r.stderr.strip()[-400:]}")
-    return r.stdout
+def gh(*a, check=True, limit=60, tries=1, **k):
+    """limit: seconds before a stalled connection is given up. tries: only for calls that are safe to repeat."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            r = subprocess.run(["gh", *a], capture_output=True, text=True, encoding="utf-8", timeout=limit, **k)
+            problem = r.stderr.strip()[-400:] if r.returncode else ""
+        except subprocess.TimeoutExpired:
+            r, problem = None, f"no answer within {limit} seconds"
+        if r and not problem:
+            return r.stdout
+        if left:
+            time.sleep(3)
+    if check:
+        raise SystemExit(f"GitHub said no ({' '.join(a[:3])}): {problem}")
+    return r.stdout if r else ""
 
 
 def load_key():
@@ -46,7 +56,7 @@ def load_key():
 
 def same_code():
     """The public repo must hold exactly the scripts in this folder."""
-    there = {f["path"]: f["sha"] for f in json.loads(gh("api", f"repos/{REPO}/git/trees/HEAD:scripts"))["tree"]}
+    there = {f["path"]: f["sha"] for f in json.loads(gh("api", f"repos/{REPO}/git/trees/HEAD:scripts", tries=4))["tree"]}
     for name in SCRIPTS:
         data = (HERE / name).read_bytes()
         if there.get(name) != hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest():
@@ -64,21 +74,22 @@ def run_job(todo, files, out):
         parcel = tmp / f"in-{job}.bin"
         box.lock({"job.json": tmp / "job.json"} | files, parcel)
         say(f"locked, sending {parcel.stat().st_size / 1e6:.1f} MB")
-        gh("release", "upload", "jobs", str(parcel), "-R", REPO)
+        gh("release", "upload", "jobs", str(parcel), "-R", REPO, "--clobber", limit=max(180, parcel.stat().st_size / 50_000), tries=3)
         parcel.unlink()
         gh("workflow", "run", "watch.yml", "-R", REPO, "-f", f"job={job}")
         say("sent, GitHub's machine is starting")
         run = None
         while not run or run["status"] != "completed":
             time.sleep(4)
-            runs = json.loads(gh("run", "list", "-R", REPO, "-w", "watch.yml", "-L", "20", "--json", "displayTitle,status,conclusion,url"))
+            runs = json.loads(gh("run", "list", "-R", REPO, "-w", "watch.yml", "-L", "20", "--json", "displayTitle,status,conclusion,url", tries=20))
             new = next((r for r in runs if job in r["displayTitle"]), None)
             if new and (not run or new["status"] != run["status"]):
                 say(f"{new['status'].replace('_', ' ')}   {new['url']}" if not run else new["status"].replace("_", " "))
             run = new or run
             if not run and time.time() - t > 600:
                 raise SystemExit("GitHub did not start the job within 10 minutes. See the Actions tab.")
-        gh("release", "download", "jobs", "-R", REPO, "-p", f"out-{job}.bin", "-D", str(tmp), check=run["conclusion"] == "success")
+        gh("release", "download", "jobs", "-R", REPO, "-p", f"out-{job}.bin", "-D", str(tmp), "--clobber",
+           check=run["conclusion"] == "success", limit=120, tries=5)
         parcel = tmp / f"out-{job}.bin"
         if not parcel.exists():
             raise SystemExit(f"The job stopped before it had a result: {run['url']}")
@@ -116,7 +127,7 @@ def look(o, extra):
     if not (out / "cloud.json").exists():
         raise SystemExit(f"{out} has no analysis yet: run analyze first.")
     state = json.loads((out / "cloud.json").read_text(encoding="utf-8"))["job"]
-    if f"state-{state}.bin" not in gh("release", "view", "jobs", "-R", REPO, "--json", "assets"):
+    if f"state-{state}.bin" not in gh("release", "view", "jobs", "-R", REPO, "--json", "assets", tries=4):
         raise SystemExit("GitHub keeps a watched video for 7 days, and this one is gone. Run analyze again.")
     _, _, files = run_job(dict(kind="look", state=state, args=extra), {}, out)
     print("Every frame you asked for:", *(f"  {f}" for f in files), sep="\n")
