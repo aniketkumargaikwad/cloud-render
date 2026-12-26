@@ -214,6 +214,16 @@ def mood(which):
                 out.append(f"{k} AUC {roc_auc_score(top, guess[k]):.2f} rho {spearmanr(v, guess[k])[0]:.2f}")
         say(name, "; ".join(out))
     score(which + " mood tags", {"happy": g("happy music"), "sad": g("sad music"), "calm": g("tender music"), "energetic": g("exciting music"), "tense or scary": g("scary music"), "angry": g("angry music")})
+    keys = {"happy": "happy music", "sad": "sad music", "calm": "tender music", "energetic": "exciting music", "tense": "scary music", "angry": "angry music"}
+    L = np.stack([np.log(np.clip(g(n), 1e-6, 1 - 1e-6) / (1 - np.clip(g(n), 1e-6, 1 - 1e-6))) for n in keys.values()], 1)
+    say("logit centre and spread", {k: (round(float(L[:, i].mean()), 2), round(float(L[:, i].std()), 2)) for i, k in enumerate(keys)}, "music tag p5/p50", np.percentile(g("music"), [5, 50]).round(2))
+    z = (L - L.mean(0)) / L.std(0)
+    T = np.stack([(truth[k if k != "tense" else "tense or scary"]) for k in keys], 1)
+    T = (T - T.mean(0)) / T.std(0)
+    rank = (-T).argsort(1)
+    for th in (-9, 0.5, 1.0, 1.5):
+        on = z.max(1) > th
+        say(f"mood said when z > {th}: {on.mean():.0%} of clips, first guess is people's first {np.mean(z.argmax(1)[on] == rank[on, 0]):.0%}, in their first two {np.mean([a in r[:2] for a, r in zip(z.argmax(1)[on], rank[on])]):.0%} (luck 17%, 33%)")
     y22 = [librosa.resample(y, orig_sr=SR, target_sr=22050) for y in ys]
     on = np.array([librosa.onset.onset_strength(y=y, sr=22050).mean() for y in y22])
     cent = np.array([librosa.feature.spectral_centroid(y=y, sr=22050).mean() for y in y22])
