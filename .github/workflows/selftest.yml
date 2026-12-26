@@ -1,6 +1,7 @@
 name: selftest
 on:
   push:
+    branches: [main]
     paths: ["scripts/**", ".github/workflows/selftest.yml"]
   workflow_dispatch:
 permissions:

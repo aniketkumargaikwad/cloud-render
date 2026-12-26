@@ -283,7 +283,7 @@ def closeups(A, moments):
         a, b = max(0, a), min(len(T) - 1, b)
         if len(taken) < 3 and b - a < 28 and all(b < x or a > y for x, y in taken) and T[a] > T[0] + 1:
             taken.append((a, b))
-    return out + [(f"closeup_{T[a]:.2f}s", list(range(a, b + 1))) for a, b in sorted(taken)]
+    return out + [(f"closeup_{T[a]:06.2f}s", list(range(a, b + 1))) for a, b in sorted(taken)]
 
 
 def nearest(t, beat_t):
